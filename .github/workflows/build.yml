@@ -7,7 +7,344 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -o project.zip -d proj
+      - name: Create project files
+        run: |
+          mkdir -p proj/app/src/main/java/com/qareeb/app
+          cd proj
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Qareeb"
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.qareeb.app"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.qareeb.app"
+                  minSdk = 23
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("com.google.android.gms:play-services-nearby:19.3.0")
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="28" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+              <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" />
+              <application
+                  android:label="قريب"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/qareeb/app/MainActivity.kt <<'EOF'
+          package com.qareeb.app
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.os.Build
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import com.google.android.gms.nearby.Nearby
+          import com.google.android.gms.nearby.connection.AdvertisingOptions
+          import com.google.android.gms.nearby.connection.ConnectionInfo
+          import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+          import com.google.android.gms.nearby.connection.ConnectionResolution
+          import com.google.android.gms.nearby.connection.ConnectionsClient
+          import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
+          import com.google.android.gms.nearby.connection.DiscoveryOptions
+          import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
+          import com.google.android.gms.nearby.connection.Payload
+          import com.google.android.gms.nearby.connection.PayloadCallback
+          import com.google.android.gms.nearby.connection.PayloadTransferUpdate
+          import com.google.android.gms.nearby.connection.Strategy
+          import org.json.JSONObject
+          import java.util.UUID
+
+          class MainActivity : Activity() {
+              private val service = "com.qareeb.app.chat"
+              private val myId = UUID.randomUUID().toString().take(8)
+              private var myName = ""
+              private lateinit var client: ConnectionsClient
+              private val peers = HashMap<String, String>()
+              private val names = HashMap<String, String>()
+              private val pending = HashSet<String>()
+              private val seen = HashSet<String>()
+              private var started = false
+
+              private lateinit var status: TextView
+              private lateinit var list: LinearLayout
+              private lateinit var scroll: ScrollView
+              private lateinit var nameRow: LinearLayout
+              private lateinit var sendRow: LinearLayout
+              private lateinit var input: EditText
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  client = Nearby.getConnectionsClient(this)
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                  root.setBackgroundColor(Color.parseColor("#EEF3F2"))
+                  root.setPadding(dp(16), dp(40), dp(16), dp(12))
+
+                  val title = TextView(this)
+                  title.text = "قريب"
+                  title.textSize = 26f
+                  title.setTypeface(title.typeface, Typeface.BOLD)
+                  title.setTextColor(Color.parseColor("#1F2A6B"))
+
+                  status = TextView(this)
+                  status.text = "اكتب اسمك ثم اضغط «ابدأ». تعمل الدردشة بدون إنترنت."
+                  status.setTextColor(Color.parseColor("#5D6788"))
+                  status.setPadding(0, dp(4), 0, dp(8))
+
+                  val nameEt = EditText(this)
+                  nameEt.hint = "اسمك"
+                  nameEt.setSingleLine()
+                  val startBtn = Button(this)
+                  startBtn.text = "ابدأ"
+                  nameRow = LinearLayout(this)
+                  nameRow.orientation = LinearLayout.HORIZONTAL
+                  nameRow.addView(nameEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  nameRow.addView(startBtn)
+
+                  list = LinearLayout(this)
+                  list.orientation = LinearLayout.VERTICAL
+                  scroll = ScrollView(this)
+                  scroll.addView(list)
+
+                  input = EditText(this)
+                  input.hint = "اكتب رسالة…"
+                  input.setSingleLine()
+                  val sendBtn = Button(this)
+                  sendBtn.text = "أرسل"
+                  sendRow = LinearLayout(this)
+                  sendRow.orientation = LinearLayout.HORIZONTAL
+                  sendRow.visibility = View.GONE
+                  sendRow.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                  sendRow.addView(sendBtn)
+
+                  root.addView(title)
+                  root.addView(status)
+                  root.addView(nameRow)
+                  root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                  root.addView(sendRow)
+                  setContentView(root)
+
+                  startBtn.setOnClickListener {
+                      val n = nameEt.text.toString().trim()
+                      myName = if (n.isEmpty()) "ضيف" + myId.take(3) else n.take(20)
+                      ask()
+                  }
+                  sendBtn.setOnClickListener { send() }
+                  input.setOnEditorActionListener { _, _, _ -> send(); true }
+              }
+
+              private fun perms(): Array<String> = when {
+                  Build.VERSION.SDK_INT >= 33 -> arrayOf(
+                      Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT,
+                      Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.NEARBY_WIFI_DEVICES)
+                  Build.VERSION.SDK_INT >= 31 -> arrayOf(
+                      Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT,
+                      Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.ACCESS_FINE_LOCATION)
+                  Build.VERSION.SDK_INT >= 29 -> arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                  else -> arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION)
+              }
+
+              private fun ask() {
+                  val missing = perms().filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                  if (missing.isEmpty()) begin() else requestPermissions(missing.toTypedArray(), 1)
+              }
+
+              override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
+                  super.onRequestPermissionsResult(code, p, r)
+                  if (r.isNotEmpty() && r.all { it == PackageManager.PERMISSION_GRANTED }) begin()
+                  else status.text = "نحتاج الأذونات (الأجهزة القريبة/الموقع) لتعمل الدردشة. اضغط «ابدأ» وجرّب مجددًا."
+              }
+
+              private fun begin() {
+                  if (started) return
+                  started = true
+                  nameRow.visibility = View.GONE
+                  sendRow.visibility = View.VISIBLE
+                  refresh()
+                  advertise()
+                  discover()
+              }
+
+              private fun advertise() {
+                  client.startAdvertising("$myId|$myName", service, connCb,
+                      AdvertisingOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build())
+                      .addOnFailureListener { sys("تعذّر البث: " + it.message) }
+              }
+
+              private fun discover() {
+                  client.startDiscovery(service, discCb,
+                      DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build())
+                      .addOnFailureListener { sys("تعذّر البحث: " + it.message) }
+              }
+
+              private val discCb = object : EndpointDiscoveryCallback() {
+                  override fun onEndpointFound(id: String, info: DiscoveredEndpointInfo) {
+                      val other = info.endpointName.substringBefore("|")
+                      if (myId < other && !peers.containsKey(id) && pending.add(id)) {
+                          client.requestConnection("$myId|$myName", id, connCb)
+                              .addOnFailureListener { pending.remove(id) }
+                      }
+                  }
+                  override fun onEndpointLost(id: String) { pending.remove(id) }
+              }
+
+              private val connCb = object : ConnectionLifecycleCallback() {
+                  override fun onConnectionInitiated(id: String, info: ConnectionInfo) {
+                      names[id] = info.endpointName.substringAfter("|")
+                      client.acceptConnection(id, payCb)
+                  }
+                  override fun onConnectionResult(id: String, r: ConnectionResolution) {
+                      pending.remove(id)
+                      if (r.status.isSuccess) {
+                          peers[id] = names[id] ?: "؟"
+                          refresh()
+                          sys("اتصل " + peers[id])
+                      }
+                  }
+                  override fun onDisconnected(id: String) {
+                      val n = peers.remove(id)
+                      refresh()
+                      if (n != null) sys("انقطع " + n)
+                      client.stopDiscovery()
+                      discover()
+                  }
+              }
+
+              private val payCb = object : PayloadCallback() {
+                  override fun onPayloadReceived(id: String, p: Payload) {
+                      val bytes = p.asBytes() ?: return
+                      try {
+                          val j = JSONObject(String(bytes, Charsets.UTF_8))
+                          if (!seen.add(j.getString("id"))) return
+                          show(j.getString("n") + ": " + j.getString("t"), false)
+                          val ttl = j.getInt("ttl")
+                          if (ttl > 1) {
+                              j.put("ttl", ttl - 1)
+                              val others = peers.keys.filter { it != id }
+                              if (others.isNotEmpty()) {
+                                  client.sendPayload(others, Payload.fromBytes(j.toString().toByteArray(Charsets.UTF_8)))
+                              }
+                          }
+                      } catch (e: Exception) { }
+                  }
+                  override fun onPayloadTransferUpdate(id: String, u: PayloadTransferUpdate) { }
+              }
+
+              private fun send() {
+                  val t = input.text.toString().trim()
+                  if (t.isEmpty()) return
+                  input.setText("")
+                  val j = JSONObject()
+                  j.put("id", UUID.randomUUID().toString())
+                  j.put("n", myName)
+                  j.put("t", t.take(500))
+                  j.put("ttl", 5)
+                  seen.add(j.getString("id"))
+                  show("أنا: $t", true)
+                  if (peers.isEmpty()) sys("لا أحد متصل حاليًا، ستصل الرسائل لمن يتصل لاحقًا فقط.")
+                  else client.sendPayload(peers.keys.toList(), Payload.fromBytes(j.toString().toByteArray(Charsets.UTF_8)))
+              }
+
+              private fun refresh() {
+                  status.text = if (peers.isEmpty()) "نبحث عن أجهزة قريبة…"
+                  else "متصل بـ ${peers.size}: " + peers.values.joinToString("، ")
+              }
+
+              private fun show(msg: String, mine: Boolean) {
+                  val tv = TextView(this)
+                  tv.text = msg
+                  tv.setPadding(dp(12), dp(8), dp(12), dp(8))
+                  tv.setBackgroundColor(Color.parseColor(if (mine) "#1F2A6B" else "#E3EBE9"))
+                  tv.setTextColor(if (mine) Color.WHITE else Color.parseColor("#16204F"))
+                  val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                  lp.topMargin = dp(6)
+                  lp.gravity = if (mine) Gravity.START else Gravity.END
+                  list.addView(tv, lp)
+                  scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+              }
+
+              private fun sys(msg: String) {
+                  val tv = TextView(this)
+                  tv.text = msg
+                  tv.textSize = 12f
+                  tv.setTextColor(Color.parseColor("#5D6788"))
+                  tv.gravity = Gravity.CENTER
+                  list.addView(tv)
+                  scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  client.stopAllEndpoints()
+                  client.stopAdvertising()
+                  client.stopDiscovery()
+              }
+          }
+          EOF
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
